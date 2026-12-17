@@ -5,16 +5,30 @@ import { getPantry, addToPantry, removeFromPantry } from "../services/pantryServ
 import { useAuth } from "../context/AuthContext";
 import { errorMessage } from "../utils/errors";
 
+const quantiteParDefaut = (unite) => (unite === "g" || unite === "ml" ? 100 : 1);
+
+const chipStyle = (etat) => ({
+  display: "inline-block",
+  margin: "4px 6px 4px 0",
+  padding: "6px 12px",
+  borderRadius: 16,
+  fontSize: 14,
+  cursor: etat === "dans" ? "not-allowed" : "pointer",
+  border: etat === "choisi" ? "2px solid #1f7a4d" : "1px solid #ccc",
+  background: etat === "choisi" ? "#e8f5ee" : etat === "dans" ? "#f0f0f0" : "white",
+  color: etat === "dans" ? "#999" : "inherit",
+});
+
 export default function Ingredients() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [catalog, setCatalog] = useState([]);
   const [pantry, setPantry] = useState([]);
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(null);
-  const [quantite, setQuantite] = useState(1);
+  const [filtre, setFiltre] = useState("");
+  const [selection, setSelection] = useState({});
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [adding, setAdding] = useState(false);
 
   const reloadPantry = async () => {
     const res = await getPantry(user.id);
@@ -23,33 +37,66 @@ export default function Ingredients() {
 
   useEffect(() => {
     Promise.all([getIngredients(), getPantry(user.id)])
-      .then(([c, p]) => { setCatalog(c.data); setPantry(p.data); })
+      .then(([c, p]) => {
+        // on masque les ingredients de test (nom-123456...)
+        setCatalog(c.data.filter((i) => !/-\d{6,}/.test(i.nom)));
+        setPantry(p.data);
+      })
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setLoading(false));
   }, [user.id]);
 
-  const trimmed = query.trim().toLowerCase();
+  const dansListe = useMemo(() => new Set(pantry.map((p) => p.ingredientId)), [pantry]);
 
-  const suggestions = useMemo(() => {
-    if (trimmed.length < 2 || selected) return [];
-    return catalog.filter((i) => i.nom.toLowerCase().includes(trimmed)).slice(0, 8);
-  }, [trimmed, catalog, selected]);
+  const groupes = useMemo(() => {
+    const f = filtre.trim().toLowerCase();
+    const liste = catalog.filter((i) => !f || i.nom.toLowerCase().includes(f));
+    const parCategorie = {};
+    liste.forEach((i) => {
+      const c = i.categorie || "Autre";
+      (parCategorie[c] = parCategorie[c] || []).push(i);
+    });
+    return Object.keys(parCategorie)
+      .sort((a, b) => a.localeCompare(b))
+      .map((c) => ({ categorie: c, items: parCategorie[c].sort((a, b) => a.nom.localeCompare(b.nom)) }));
+  }, [catalog, filtre]);
 
-  const choose = (ing) => { setSelected(ing); setQuery(ing.nom); setError(null); };
+  const toggle = (ing) => {
+    if (dansListe.has(ing.id)) return;
+    setError(null);
+    setSelection((s) => {
+      const copie = { ...s };
+      if (copie[ing.id]) delete copie[ing.id];
+      else copie[ing.id] = { ing, quantite: quantiteParDefaut(ing.unite) };
+      return copie;
+    });
+  };
+
+  const setQuantite = (id, valeur) =>
+    setSelection((s) => ({ ...s, [id]: { ...s[id], quantite: valeur } }));
+
+  const choisis = Object.values(selection);
 
   const onAdd = async () => {
     setError(null);
-    if (!selected) { setError("Choisis un ingrédient dans la liste de suggestions."); return; }
-    if (!(Number(quantite) > 0)) { setError("La quantité doit être supérieure à 0."); return; }
-    if (pantry.some((p) => p.ingredientId === selected.id)) {
-      setError("Cet ingrédient est déjà dans ta liste.");
+    if (choisis.length === 0) { setError("Choisis au moins un ingrédient dans la liste."); return; }
+    if (choisis.some((c) => !(Number(c.quantite) > 0))) {
+      setError("Chaque quantité doit être supérieure à 0.");
       return;
     }
+    setAdding(true);
     try {
-      await addToPantry({ userId: user.id, ingredientId: selected.id, quantite: Number(quantite) });
-      setSelected(null); setQuery(""); setQuantite(1);
+      for (const c of choisis) {
+        await addToPantry({ userId: user.id, ingredientId: c.ing.id, quantite: Number(c.quantite) });
+      }
+      setSelection({});
       await reloadPantry();
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) {
+      setError(errorMessage(e));
+      await reloadPantry().catch(() => {});
+    } finally {
+      setAdding(false);
+    }
   };
 
   const onRemove = async (id) => {
@@ -62,34 +109,63 @@ export default function Ingredients() {
 
   if (loading) return <div className="page">Chargement...</div>;
 
-  const unknown = trimmed.length >= 2 && !selected && suggestions.length === 0;
-
   return (
     <div className="page">
       <div className="card">
-        <h2>Mes ingrédients</h2>
-
-        <label>Ajouter un ingrédient</label>
+        <h2>Choisir mes ingrédients</h2>
         <input
-          value={query}
-          onChange={(e) => { setQuery(e.target.value); setSelected(null); }}
-          placeholder="ex : tomate"
+          value={filtre}
+          onChange={(e) => setFiltre(e.target.value)}
+          placeholder="Rechercher dans la liste (ex : poulet)"
         />
-        {suggestions.length > 0 && (
-          <ul style={{ listStyle: "none", margin: 0, padding: 0, border: "1px solid #ccc", borderRadius: 6, background: "white" }}>
-            {suggestions.map((i) => (
-              <li key={i.id} onClick={() => choose(i)} style={{ padding: "8px 10px", cursor: "pointer", borderBottom: "1px solid #eee" }}>
-                {i.nom} <span style={{ color: "#777" }}>({i.categorie})</span>
-              </li>
+
+        {groupes.length === 0 && <div className="hint">Aucun ingrédient trouvé.</div>}
+        {groupes.map((g) => (
+          <div key={g.categorie} style={{ marginTop: 12 }}>
+            <strong>{g.categorie}</strong>
+            <div>
+              {g.items.map((i) => {
+                const etat = dansListe.has(i.id) ? "dans" : selection[i.id] ? "choisi" : "libre";
+                return (
+                  <span
+                    key={i.id}
+                    role="button"
+                    title={etat === "dans" ? "Déjà dans ta liste" : "Cliquer pour choisir"}
+                    onClick={() => toggle(i)}
+                    style={chipStyle(etat)}
+                  >
+                    {etat === "dans" ? "✓ " : etat === "choisi" ? "● " : ""}{i.nom}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+
+        {choisis.length > 0 && (
+          <div style={{ marginTop: 16, paddingTop: 12, borderTop: "1px solid #eee" }}>
+            <strong>Ma sélection ({choisis.length})</strong>
+            {choisis.map((c) => (
+              <div key={c.ing.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0" }}>
+                <span style={{ flex: 1 }}>{c.ing.nom}</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={c.quantite}
+                  onChange={(e) => setQuantite(c.ing.id, e.target.value)}
+                  style={{ width: 90 }}
+                />
+                <span style={{ width: 40, color: "#777" }}>{c.ing.unite || ""}</span>
+                <button type="button" onClick={() => toggle(c.ing)}>Retirer</button>
+              </div>
             ))}
-          </ul>
+          </div>
         )}
-        {unknown && <div className="hint">Ingrédient inconnu : il n'existe pas dans le catalogue.</div>}
 
-        <label>Quantité{selected && selected.unite ? " (" + selected.unite + ")" : ""}</label>
-        <input type="number" min="0" step="any" value={quantite} onChange={(e) => setQuantite(e.target.value)} />
-
-        <button className="btn" type="button" onClick={onAdd}>Ajouter</button>
+        <button className="btn" type="button" onClick={onAdd} disabled={adding || choisis.length === 0}>
+          {adding ? "Ajout..." : "Ajouter la sélection" + (choisis.length ? " (" + choisis.length + ")" : "")}
+        </button>
         <button className="btn" type="button" disabled style={{ marginLeft: 8 }} title="Bientôt disponible">
           Importer une photo
         </button>
