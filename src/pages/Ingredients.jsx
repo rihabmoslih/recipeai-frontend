@@ -166,7 +166,7 @@ export default function Ingredients() {
         <button className="btn" type="button" onClick={onAdd} disabled={adding || choisis.length === 0}>
           {adding ? "Ajout..." : "Ajouter la sélection" + (choisis.length ? " (" + choisis.length + ")" : "")}
         </button>
-        <button className="btn" type="button" disabled style={{ marginLeft: 8 }} title="Bientôt disponible">
+        <button className="btn" type="button" style={{ marginLeft: 8 }} onClick={() => navigate("/photo")}>
           Importer une photo
         </button>
 
